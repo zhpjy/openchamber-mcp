@@ -13,7 +13,7 @@ external MCP client ──Streamable HTTP + Bearer──▶ openchamber-mcp ─�
 
 - Transport: MCP **Streamable HTTP** (stateful, one MCP session per client)
 - Auth: `Authorization: Bearer <token>`, token from `OPENCHAMBER_MCP_TOKEN`
-- Backend: OpenChamber desktop control API; the port is read from `~/.config/openchamber/settings.json` (`desktopLocalPort`) on every call, so OpenChamber restarts with a new port are handled automatically.
+- Backend: OpenChamber local control API. Desktop mode reads `desktopLocalPort` from `~/.config/openchamber/settings.json`; serve mode discovers its port and UI password from `~/.config/openchamber/run/openchamber-<port>.json`. Serve mode logs in and refreshes its client token when needed. Port and credentials are re-read for each control call, so restarts and password changes are picked up automatically.
 
 ## Tools
 
@@ -37,7 +37,7 @@ external MCP client ──Streamable HTTP + Bearer──▶ openchamber-mcp ─�
 
 ## Setup
 
-Requirements: Node.js ≥ 18, OpenChamber desktop installed and running on the same machine.
+Requirements: Node.js ≥ 18, OpenChamber desktop or `serve` instance running on the same machine. In `serve` mode, the instance run file must be readable by the MCP process (the OpenChamber CLI creates it with user-only permissions).
 
 ```bash
 npm install

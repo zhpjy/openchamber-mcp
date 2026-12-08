@@ -1,4 +1,4 @@
-import { readControlPort } from "./config.js";
+import { readControlPort, readOpenChamberUiPassword } from "./config.js";
 
 export interface ControlResult {
   ok: boolean;
@@ -7,6 +7,8 @@ export interface ControlResult {
   /** HTTP status code. */
   status: number;
 }
+
+let cachedClientToken: { port: number; password: string; token: string } | undefined;
 
 export class ControlError extends Error {
   constructor(
@@ -31,16 +33,74 @@ export async function controlCall(
   input: Record<string, unknown> = {},
   opts: { baseUrl?: string; timeoutMs?: number } = {},
 ): Promise<ControlResult> {
-  const baseUrl = opts.baseUrl ?? `http://127.0.0.1:${requirePort()}`;
+  const port = requirePort();
+  const baseUrl = opts.baseUrl ?? `http://127.0.0.1:${port}`;
   const url = `${baseUrl}/api/openchamber/control`;
+  const password = readOpenChamberUiPassword(port);
 
-  let res: Response;
+  let token = password ? await getClientToken(port, password, baseUrl) : undefined;
+  let res = await sendControlRequest(url, action, input, opts.timeoutMs, token);
+  if (res.status === 401 && password) {
+    cachedClientToken = undefined;
+    token = await getClientToken(port, password, baseUrl);
+    res = await sendControlRequest(url, action, input, opts.timeoutMs, token);
+  }
+
+  const text = await res.text();
+  const data = parseResponse(text);
+  if (!res.ok) {
+    const msg = data && typeof data === "object" && "error" in data
+      ? String(data.error)
+      : `HTTP ${res.status}`;
+    throw new ControlError(`Control API error for ${action}: ${msg}`, res.status, data);
+  }
+  return { ok: true, data, status: res.status };
+}
+
+async function getClientToken(port: number, password: string, baseUrl: string): Promise<string> {
+  if (cachedClientToken?.port === port && cachedClientToken.password === password) {
+    return cachedClientToken.token;
+  }
+
+  let response: Response;
   try {
-    res = await fetch(url, {
+    response = await fetch(`${baseUrl}/auth/session`, {
       method: "POST",
       headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password, issueClientToken: true, clientLabel: "openchamber-mcp" }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    throw new ControlError(`Failed to authenticate with OpenChamber: ${errorMessage(err)}`, 0);
+  }
+
+  const data = parseResponse(await response.text());
+  const token = data && typeof data === "object" && "clientToken" in data
+    ? data.clientToken
+    : undefined;
+  if (!response.ok || typeof token !== "string" || token.length === 0) {
+    throw new ControlError("OpenChamber login failed; check the serve UI password and client-token support.", response.status, data);
+  }
+  cachedClientToken = { port, password, token };
+  return token;
+}
+
+async function sendControlRequest(
+  url: string,
+  action: string,
+  input: Record<string, unknown>,
+  timeoutMs: number | undefined,
+  token: string | undefined,
+): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ action, input }),
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+      signal: AbortSignal.timeout(timeoutMs ?? 120_000),
     });
   } catch (err) {
     throw new ControlError(
@@ -48,24 +108,14 @@ export async function controlCall(
       0,
     );
   }
+}
 
-  let data: unknown;
-  const text = await res.text();
+function parseResponse(text: string): unknown {
   try {
-    data = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
-    data = text;
+    return text;
   }
-
-  if (!res.ok) {
-    const msg =
-      data && typeof data === "object" && "error" in data
-        ? String((data as { error: unknown }).error)
-        : `HTTP ${res.status}`;
-    throw new ControlError(`Control API error for ${action}: ${msg}`, res.status, data);
-  }
-
-  return { ok: true, data, status: res.status };
 }
 
 function requirePort(): number {

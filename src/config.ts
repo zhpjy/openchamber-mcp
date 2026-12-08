@@ -1,31 +1,73 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export interface Config {
   /** Bearer token required on incoming MCP requests. Undefined means no auth (insecure opt-in only). */
   token: string | undefined;
-  /** Base URL of the OpenChamber desktop control API. */
+  /** Base URL of the local OpenChamber control API. */
   controlBaseUrl: string;
   port: number;
   host: string;
 }
 
-const SETTINGS_PATH = join(homedir(), ".config", "openchamber", "settings.json");
+const OPENCHAMBER_DIR = join(homedir(), ".config", "openchamber");
+const SETTINGS_PATH = join(OPENCHAMBER_DIR, "settings.json");
 
-/** Read desktopLocalPort from OpenChamber settings. The port can change between runs, so this is re-read per request by the caller via readControlPort(). */
+interface OpenChamberInstance {
+  port?: unknown;
+  uiPassword?: unknown;
+  startedAt?: unknown;
+}
+
+function isPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535;
+}
+
+function readInstanceFiles(): OpenChamberInstance[] {
+  try {
+    return readdirSync(join(OPENCHAMBER_DIR, "run"))
+      .filter((name) => /^openchamber-\d+\.json$/.test(name))
+      .map((name) => {
+        try {
+          const value: unknown = JSON.parse(readFileSync(join(OPENCHAMBER_DIR, "run", name), "utf8"));
+          if (!value || typeof value !== "object") return {};
+          return {
+            port: "port" in value ? value.port : undefined,
+            uiPassword: "uiPassword" in value ? value.uiPassword : undefined,
+            startedAt: "startedAt" in value ? value.startedAt : undefined,
+          };
+        } catch {
+          return {};
+        }
+      })
+      .filter((instance) => isPort(instance.port))
+      .sort((a, b) => Number(b.startedAt ?? 0) - Number(a.startedAt ?? 0));
+  } catch {
+    return [];
+  }
+}
+
+/** Resolve the active control port from desktop settings or a running serve instance. */
 export function readControlPort(): number | undefined {
   try {
-    if (!existsSync(SETTINGS_PATH)) return undefined;
-    const settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf8")) as {
-      desktopLocalPort?: unknown;
-    };
-    return typeof settings.desktopLocalPort === "number"
-      ? settings.desktopLocalPort
-      : undefined;
+    if (existsSync(SETTINGS_PATH)) {
+      const settings: unknown = JSON.parse(readFileSync(SETTINGS_PATH, "utf8"));
+      if (settings && typeof settings === "object" && "desktopLocalPort" in settings && isPort(settings.desktopLocalPort)) {
+        return settings.desktopLocalPort;
+      }
+    }
   } catch {
-    return undefined;
+    // A malformed settings file can still be recovered from the serve instance file.
   }
+  const instance = readInstanceFiles()[0];
+  return isPort(instance?.port) ? instance.port : undefined;
+}
+
+/** Serve mode stores its UI password in a mode-0600 run file. */
+export function readOpenChamberUiPassword(port: number): string | undefined {
+  const password = readInstanceFiles().find((instance) => instance.port === port)?.uiPassword;
+  return typeof password === "string" && password.length > 0 ? password : undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -43,8 +85,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = readControlPort();
   if (!port) {
     throw new Error(
-      `Could not read desktopLocalPort from ${SETTINGS_PATH}. ` +
-        "Is OpenChamber desktop installed and running?",
+      `Could not find an OpenChamber control port in ${SETTINGS_PATH} or ${join(OPENCHAMBER_DIR, "run")}. ` +
+        "Is OpenChamber running?",
     );
   }
 
