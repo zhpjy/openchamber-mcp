@@ -194,6 +194,63 @@ export function registerTools(server: McpServer): void {
       ),
   );
 
+  server.registerTool(
+    "session_done",
+    {
+      title: "Mark sessions done",
+      description:
+        "Mark one or more sessions done: clears the in-work (inWork) state, exactly like the " +
+        "Done button in the OpenChamber UI. Nothing is archived or deleted, and a later message " +
+        "puts the session back in work. Returns one entry per session; a session that cannot be " +
+        "marked (unknown id, In work turned off in Settings, ...) is listed under failed.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Session id to mark done"),
+        sessionIds: z
+          .array(z.string())
+          .optional()
+          .describe("Several session ids to mark done in one call"),
+        note: z
+          .string()
+          .optional()
+          .describe(
+            "Free-text reason. OpenChamber's done state stores no note, so it is echoed back " +
+              "and not persisted.",
+          ),
+      },
+    },
+    async (args) => {
+      const ids = [...new Set([...(args.sessionId ? [args.sessionId] : []), ...(args.sessionIds ?? [])])]
+        .map((id) => id.trim())
+        .filter(Boolean);
+      if (ids.length === 0) {
+        return errorResult(new Error("sessionId or sessionIds is required"));
+      }
+
+      const marked: unknown[] = [];
+      const failed: Array<{ sessionId: string; error: string }> = [];
+      for (const sessionId of ids) {
+        try {
+          marked.push((await controlCall("session.markDone", { sessionId })).data);
+        } catch (err) {
+          failed.push({ sessionId, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      const payload: Record<string, unknown> = { marked, failed };
+      if (args.note !== undefined) {
+        payload.note = {
+          stored: false,
+          reason: "OpenChamber keeps no note on the done state; the note is not persisted.",
+          text: args.note,
+        };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        ...(failed.length > 0 ? { isError: true } : {}),
+      };
+    },
+  );
+
   // ---------- schedule ----------
 
   server.registerTool(

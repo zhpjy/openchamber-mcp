@@ -71,6 +71,7 @@ async function main(): Promise<void> {
     "session.status",
     "session.messages",
     "session.fork",
+    "session_done",
     "schedule.list",
     "schedule.create",
     "schedule.update",
@@ -82,7 +83,7 @@ async function main(): Promise<void> {
     "models.search",
   ];
   const missing = expected.filter((n) => !names.includes(n));
-  check("tools: all 15 tools registered", missing.length === 0, missing.join(",") || `${names.length} tools`);
+  check("tools: all 16 tools registered", missing.length === 0, missing.join(",") || `${names.length} tools`);
 
   // 5. Call session.list against the live OpenChamber instance.
   const listRes = await client.callTool({ name: "session.list", arguments: { limit: 3 } });

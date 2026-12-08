@@ -25,6 +25,7 @@ external MCP client ──Streamable HTTP + Bearer──▶ openchamber-mcp ─�
 | `session.status` | busy / idle / waiting |
 | `session.messages` | Read text messages of a session |
 | `session.fork` | Fork a session at a message, optional new prompt |
+| `session_done` | Mark one or more sessions done (clears `inWork`, like the UI's Done button) |
 | `schedule.list` | Scheduled tasks + scheduler status for a project |
 | `schedule.create` | Create a task (daily / weekly / once / cron) |
 | `schedule.update` | Change a task in place |
