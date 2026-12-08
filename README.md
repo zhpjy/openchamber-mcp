@@ -1,28 +1,135 @@
 # openchamber-mcp
 
-让外部系统通过 MCP（Model Context Protocol）操作 OpenChamber 的桥接服务器。
+MCP server that exposes the local **OpenChamber** control plane to any external MCP client over the Model Context Protocol.
 
-## 背景
+OpenChamber itself only consumes MCP (Settings → MCP); this project is the bridge in the other direction: an MCP **server** wrapping OpenChamber's desktop control API, so external agents (Claude Desktop, other IDE agents, custom scripts) can create sessions, send prompts, manage schedules, and browse projects/models on this machine.
 
-OpenChamber 本身不对外提供 MCP server（它的 MCP 支持是消费方向：Settings → MCP 挂外部工具）。
-它对外的控制入口是：
+## Architecture
 
-- 控制 API：`POST http://127.0.0.1:<port>/api/openchamber/control`，body 为 `{action, input}`
-  - session：`session.create / send / list / status / messages / fork / moveToWorktree`
-  - schedule：`schedule.list / create / update / run / delete / toggle`
-  - 其他：`projects.list`、`models.list`、`models.search`
-- `openchamber` CLI：`~/.bun/bin/openchamber`（session / schedule / projects / models，支持 `--json`）
+```
+external MCP client ──Streamable HTTP + Bearer──▶ openchamber-mcp ──HTTP──▶ OpenChamber desktop control API
+                                                   (this project)            http://127.0.0.1:<desktopLocalPort>/api/openchamber/control
+```
 
-运行时端口在 `~/.config/openchamber/settings.json` 的 `desktopLocalPort`。
+- Transport: MCP **Streamable HTTP** (stateful, one MCP session per client)
+- Auth: `Authorization: Bearer <token>`, token from `OPENCHAMBER_MCP_TOKEN`
+- Backend: OpenChamber desktop control API; the port is read from `~/.config/openchamber/settings.json` (`desktopLocalPort`) on every call, so OpenChamber restarts with a new port are handled automatically.
 
-## 目标
+## Tools
 
-把上述控制面包装成标准 MCP server，供任意外部 MCP 客户端使用：
+| Tool | Description |
+|---|---|
+| `session.create` | Create a session in a directory or project (optional first prompt) |
+| `session.send` | Send a prompt to a session (optionally wait for idle) |
+| `session.list` | List sessions with filters (`inWork`, `busy`, `query`, …) |
+| `session.status` | busy / idle / waiting |
+| `session.messages` | Read text messages of a session |
+| `session.fork` | Fork a session at a message, optional new prompt |
+| `schedule.list` | Scheduled tasks + scheduler status for a project |
+| `schedule.create` | Create a task (daily / weekly / once / cron) |
+| `schedule.update` | Change a task in place |
+| `schedule.run` | Run a task now |
+| `schedule.delete` | Delete a task |
+| `schedule.toggle` | Enable / disable a task |
+| `projects.list` | Configured projects (use `id` as `projectId`) |
+| `models.list` | Default / favorite / recent models |
+| `models.search` | Search the model catalog |
 
-- 传输：MCP Streamable HTTP
-- 认证：Bearer token（`Authorization: Bearer <token>`，token 由环境变量或配置提供）
-- 技术栈：Node.js + TypeScript，官方 `@modelcontextprotocol/sdk`
+## Setup
 
-## 状态
+Requirements: Node.js ≥ 18, OpenChamber desktop installed and running on the same machine.
 
-开发中（由 OpenChamber lead 会话负责实现）。
+```bash
+npm install
+npm run build
+```
+
+### Run
+
+```bash
+OPENCHAMBER_MCP_TOKEN=<your-secret> node dist/src/index.js
+```
+
+Environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCHAMBER_MCP_TOKEN` | — | **Required.** Bearer token clients must present. Server refuses to start without it. |
+| `OPENCHAMBER_MCP_INSECURE` | — | Set to `1` to run without a token (loopback only; not recommended). |
+| `OPENCHAMBER_MCP_PORT` | `8765` | Port this server listens on. |
+| `OPENCHAMBER_MCP_HOST` | `127.0.0.1` | Bind address. Keep loopback unless you know why not. |
+
+Generate a token, e.g.: `openssl rand -hex 32`
+
+Health check: `curl http://127.0.0.1:8765/health`
+
+## Connect an external client
+
+Endpoint: `http://127.0.0.1:8765/mcp` (Streamable HTTP), header `Authorization: Bearer <token>`.
+
+### Claude Desktop
+
+`claude_desktop_config.json` (Settings → Developer → Edit Config), using an mcp-remote proxy since Claude Desktop speaks stdio:
+
+```json
+{
+  "mcpServers": {
+    "openchamber": {
+      "command": "npx",
+      "args": [
+        "mcp-remote",
+        "http://127.0.0.1:8765/mcp",
+        "--header",
+        "Authorization: Bearer <your-secret>"
+      ]
+    }
+  }
+}
+```
+
+### Generic Streamable HTTP clients
+
+Any client that supports MCP Streamable HTTP with custom headers works directly:
+
+```
+URL:    http://127.0.0.1:8765/mcp
+Header: Authorization: Bearer <your-secret>
+```
+
+### SDK client (TypeScript)
+
+```ts
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const client = new Client({ name: "my-agent", version: "1.0.0" });
+await client.connect(
+  new StreamableHTTPClientTransport(new URL("http://127.0.0.1:8765/mcp"), {
+    requestInit: { headers: { authorization: "Bearer <your-secret>" } },
+  }),
+);
+const res = await client.callTool({ name: "session.list", arguments: { limit: 5 } });
+```
+
+## Typical flow
+
+1. `projects.list` → pick a `projectId` (or pass an absolute `directory`)
+2. `session.create` with a `prompt` → get `sessionId` + `directory`
+3. `session.send` / `session.status` / `session.messages` to drive and watch it
+4. `schedule.create` to automate recurring prompts
+
+## Development
+
+```bash
+npm run dev     # run from source with tsx
+npm run build   # compile to dist/
+npm test        # end-to-end test: starts server in-process, connects an SDK client,
+                # checks auth, handshake, tool list, session.list, projects.list
+```
+
+`npm test` requires OpenChamber desktop to be running locally (read-only calls only).
+
+## Security notes
+
+- The control API on loopback currently requires no auth of its own; this server's Bearer token is the only gate for external clients. Never expose the MCP port beyond loopback without a strong token.
+- No tokens or credentials are stored in the repo; everything comes from the environment.
